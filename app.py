@@ -26,7 +26,7 @@ HEADERS = {
     "Accept": "application/json, text/plain, */*",
 }
 
-# ---------- Simple Cache (rate limit လျှော့ချရန်) ----------
+# ---------- Simple Cache ----------
 cache = {}
 CACHE_TTL = 1800  # 30 minutes
 
@@ -89,6 +89,17 @@ def download_file(url, filename="video.mp4"):
         logger.error(f"Download failed: {e}")
         return None
 
+# ---------- Extractors ----------
+
+def extract_from_cobalt(data):
+    if isinstance(data, dict) and data.get("status") in ["stream", "redirect", "picker"]:
+        video_url = data.get("url")
+        if not video_url and isinstance(data.get("picker"), list) and len(data["picker"]) > 0:
+            video_url = data["picker"][0].get("url")
+        if video_url:
+            return video_url, "TikTok Video", "TikTok Video", ""
+    return None, None, "", ""
+
 def extract_from_tikwm(data):
     if data.get("code") == 0 and isinstance(data.get("data"), dict):
         d = data["data"]
@@ -98,45 +109,44 @@ def extract_from_tikwm(data):
         return video_url, title, title, author
     return None, None, "", ""
 
-def extract_from_tdown(data):
-    if isinstance(data, dict) and data.get("download_url"):
-        video_url = data.get("download_url")
-        title = data.get("title") or ""
-        author = (data.get("author") or {}).get("nickname") or (data.get("author") or {}).get("username") or ""
-        return video_url, title, title, author
-    return None, None, "", ""
-
 # ---------- Core Download Function ----------
 
 def get_video_info(original_link: str):
-    # 1. Check cache first
     cached = get_from_cache(original_link)
     if cached:
         return cached
 
     apis = [
-        # Primary
+        # 1. Cobalt API (Very stable and reliable)
+        {
+            "name": "cobalt",
+            "url": "https://api.cobalt.tools/api/json",
+            "method": "POST",
+            "headers": {
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "User-Agent": "Mozilla/5.0"
+            },
+            "json": {"url": original_link, "vQuality": "max"},
+            "extractor": extract_from_cobalt
+        },
+        # 2. Tikwm API
         {
             "name": "tikwm",
             "url": f"https://www.tikwm.com/api/?url={original_link}&hd=1",
             "method": "GET",
+            "headers": HEADERS,
             "extractor": extract_from_tikwm
         },
-        # Backup
-        {
-            "name": "tdownv4",
-            "url": f"https://tdownv4.sl-bjs.workers.dev/?down={original_link}",
-            "method": "GET",
-            "extractor": extract_from_tdown
-        },
-        # tikwm POST as last try
+        # 3. Tikwm POST
         {
             "name": "tikwm-post",
             "url": "https://www.tikwm.com/api/",
             "method": "POST",
+            "headers": HEADERS,
             "data": {"url": original_link, "hd": 1},
             "extractor": extract_from_tikwm
-        },
+        }
     ]
 
     last_error = "unknown"
@@ -144,9 +154,12 @@ def get_video_info(original_link: str):
     for api in apis:
         try:
             if api["method"] == "POST":
-                r = requests.post(api["url"], data=api.get("data"), headers=HEADERS, timeout=18)
+                if "json" in api:
+                    r = requests.post(api["url"], json=api["json"], headers=api["headers"], timeout=18)
+                else:
+                    r = requests.post(api["url"], data=api.get("data"), headers=api["headers"], timeout=18)
             else:
-                r = requests.get(api["url"], headers=HEADERS, timeout=18)
+                r = requests.get(api["url"], headers=api["headers"], timeout=18)
 
             logger.info(f"[{api['name']}] HTTP {r.status_code}")
 
@@ -155,14 +168,6 @@ def get_video_info(original_link: str):
                 continue
 
             data = r.json()
-
-            # Rate limit detection
-            msg = str(data.get("msg", "")).lower()
-            if "limit" in msg or "rate" in msg or data.get("code") == -1 and "limit" in msg:
-                last_error = "rate_limit"
-                logger.warning(f"[{api['name']}] Rate limited")
-                continue
-
             video_url, title, desc, author = api["extractor"](data)
 
             if video_url:
@@ -176,7 +181,7 @@ def get_video_info(original_link: str):
                 logger.info(f"Success with {api['name']}")
                 return result
 
-            last_error = data.get("msg") or "no_video"
+            last_error = "no_video"
 
         except Exception as e:
             last_error = str(e)
@@ -225,18 +230,12 @@ def handle_tiktok(message):
 
     if "error" in result:
         err = result["error"]
-        if err == "rate_limit":
-            text = (
-                "❌ <b>API Rate Limit</b> ဖြစ်နေပါတယ်။\n\n"
-                "ခဏစောင့်ပြီး ပြန်ကြိုးစားပါ (1-2 မိနစ်)။"
-            )
-        else:
-            text = (
-                "❌ ဗီဒီယို ရှာမတွေ့ပါ။\n\n"
-                "• Private ဗီဒီယို ဖြစ်နိုင်ပါတယ်\n"
-                "• Link မှားနေ / ဖျက်ပြီး ဖြစ်နိုင်ပါတယ်\n"
-                "• နောက်တစ်ကြိမ် ပြန်ကြိုးစားကြည့်ပါ"
-            )
+        text = (
+            "❌ ဗီဒီယို ရှာမတွေ့ပါ။\n\n"
+            "• Private ဗီဒီယို ဖြစ်နိုင်ပါတယ်\n"
+            "• Link မှားနေ / ဖျက်ပြီး ဖြစ်နိုင်ပါတယ်\n"
+            "• နောက်တစ်ကြိမ် ပြန်ကြိုးစားကြည့်ပါ"
+        )
         try:
             bot.edit_message_text(text, message.chat.id, status_msg.message_id, parse_mode="HTML")
         except:
@@ -248,7 +247,6 @@ def handle_tiktok(message):
     desc = result["desc"]
     author = result["author"]
 
-    # Caption
     markup = InlineKeyboardMarkup(row_width=1)
     markup.add(
         InlineKeyboardButton("🔗 Original Link", url=user_link),
@@ -269,7 +267,6 @@ def handle_tiktok(message):
     except:
         pass
 
-    # File size check
     file_size = 0
     try:
         head = requests.head(video_url, headers=HEADERS, timeout=10, allow_redirects=True)
@@ -277,7 +274,6 @@ def handle_tiktok(message):
     except:
         pass
 
-    # Send video if not too big
     if 0 < file_size < 48 * 1024 * 1024:
         filename = download_file(video_url)
         if filename and os.path.exists(filename):
@@ -301,7 +297,6 @@ def handle_tiktok(message):
                 except:
                     pass
 
-    # Fallback - direct link
     size_info = f"\n\n📦 <b>{file_size // 1024 // 1024}MB</b>" if file_size > 0 else ""
     caption += f'{size_info}\n\n⚠️ <a href="{video_url}"><b>[ ဒေါင်းလုဒ်ရန် နှိပ်ပါ ]</b></a>'
 
@@ -315,8 +310,6 @@ def handle_tiktok(message):
         bot.delete_message(message.chat.id, status_msg.message_id)
     except:
         pass
-
-# ---------- Health ----------
 
 @app.route('/')
 def index():
