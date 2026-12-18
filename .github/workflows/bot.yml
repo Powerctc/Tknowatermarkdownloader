@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: tiktok-downloader-bot
-  cancel-in-progress: false
+  group: tiktok-bot-poller
+  queue: max
 
 jobs:
   bot:
