@@ -128,16 +128,6 @@ def download_file(url, max_bytes=MAX_UPLOAD_BYTES):
         return None
 
 
-def extract_from_cobalt(data):
-    if isinstance(data, dict) and data.get("status") in ("stream", "redirect", "picker"):
-        video_url = data.get("url")
-        if not video_url and isinstance(data.get("picker"), list) and data["picker"]:
-            video_url = data["picker"][0].get("url")
-        if video_url:
-            return video_url, "TikTok Video", "TikTok Video", ""
-    return None, None, "", ""
-
-
 def extract_from_tikwm(data):
     if isinstance(data, dict) and data.get("code") == 0 and isinstance(data.get("data"), dict):
         item = data["data"]
@@ -152,7 +142,6 @@ def get_video_info(original_link):
     if cached:
         return cached
     apis = [
-        ("cobalt", "POST", "https://api.cobalt.tools/api/json", {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}, {"url": original_link, "vQuality": "max"}, extract_from_cobalt),
         ("tikwm", "GET", "https://www.tikwm.com/api/?url=" + quote(original_link, safe="") + "&hd=1", HEADERS, None, extract_from_tikwm),
         ("tikwm-post", "POST", "https://www.tikwm.com/api/", HEADERS, {"url": original_link, "hd": 1}, extract_from_tikwm),
     ]
@@ -160,20 +149,22 @@ def get_video_info(original_link):
     for name, method, endpoint, headers, payload, extractor in apis:
         try:
             if method == "POST":
-                response = session.post(endpoint, json=payload, headers=headers, timeout=HTTP_TIMEOUT) if name == "cobalt" else session.post(endpoint, data=payload, headers=headers, timeout=HTTP_TIMEOUT)
+                response = session.post(endpoint, data=payload, headers=headers, timeout=HTTP_TIMEOUT)
             else:
                 response = session.get(endpoint, headers=headers, timeout=HTTP_TIMEOUT)
             response.raise_for_status()
-            video_url, title, desc, author = extractor(response.json())
+            data = response.json()
+            video_url, title, desc, author = extractor(data)
             if video_url and urlparse(video_url).scheme in ("https", "http"):
                 result = {"video_url": video_url, "title": title or "TikTok Video", "desc": desc or title or "TikTok Video", "author": author}
                 save_to_cache(original_link, result)
                 logger.info("Resolved video using %s", name)
                 return result
-            last_error = "No video in response"
+            last_error = f"TikWM code={data.get('code')}, message={data.get('msg', 'no video URL')}" if isinstance(data, dict) else "Unexpected API response"
+            logger.warning("%s returned no media: %s", name, last_error)
         except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
             last_error = str(exc)
-            logger.warning("%s API failed: %s", name, exc)
+            logger.warning("%s API failed for link %s: %s", name, original_link, exc)
     return {"error": last_error}
 
 
