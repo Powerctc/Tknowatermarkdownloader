@@ -33,9 +33,14 @@ jobs:
       - name: Verify Telegram token is configured
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-        run: test -n "$BOT_TOKEN" || (echo "Missing required GitHub Actions secret: BOT_TOKEN" && exit 1)
+        run: |
+          if [ -z "$BOT_TOKEN" ]; then
+            echo "Missing required GitHub Actions secret BOT_TOKEN"
+            exit 1
+          fi
 
       - name: Run bot
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: python app.py
+        
