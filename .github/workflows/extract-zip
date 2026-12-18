@@ -1,0 +1,80 @@
+name: Extract ZIP into project
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_file:
+        description: ZIP file path in the repository (upload the ZIP first)
+        required: true
+        default: Tknowatermarkdownloader-improved.zip
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP into repository root
+        env:
+          ZIP_FILE: ${{ inputs.zip_file }}
+        run: |
+          python - <<'PY'
+          import os
+          import shutil
+          import tempfile
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          archive = Path(os.environ["ZIP_FILE"])
+          if not archive.is_file() or archive.suffix.lower() != ".zip":
+              raise SystemExit(f"ZIP file not found or not a .zip file: {archive}")
+
+          repo = Path.cwd().resolve()
+          with zipfile.ZipFile(archive) as zf:
+              members = [name for name in zf.namelist() if name and not name.endswith("/")]
+              if not members:
+                  raise SystemExit("The ZIP archive is empty")
+
+              # Prevent ZIP path traversal before extracting.
+              for name in members:
+                  path = PurePosixPath(name)
+                  if path.is_absolute() or ".." in path.parts:
+                      raise SystemExit(f"Unsafe path in ZIP archive: {name}")
+
+              with tempfile.TemporaryDirectory() as temp_dir:
+                  temp = Path(temp_dir)
+                  zf.extractall(temp)
+
+                  # If every file is wrapped in one top-level folder, strip it.
+                  top_levels = {PurePosixPath(name).parts[0] for name in members}
+                  source = temp / next(iter(top_levels)) if len(top_levels) == 1 else temp
+                  if not source.is_dir():
+                      source = temp
+
+                  for item in source.iterdir():
+                      destination = repo / item.name
+                      if destination.resolve() == archive.resolve():
+                          continue
+                      if item.is_dir():
+                          shutil.copytree(item, destination, dirs_exist_ok=True)
+                      else:
+                          destination.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copy2(item, destination)
+          PY
+
+      - name: Commit extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No extracted changes to commit."
+          else
+            git commit -m "Extract project files from ZIP"
+            git push
+          fi
